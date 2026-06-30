@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Math Corridor</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Courier New', Courier, monospace;
+            user-select: none;
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        #blocker {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            background-color: rgba(0,0,0,0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: #ffffff;
+            text-align: center;
+            cursor: pointer;
+            z-index: 10;
+            transition: opacity 0.5s ease;
+        }
+
+        #instructions {
+            padding: 20px;
+            border: 2px solid #333;
+            background: rgba(10, 10, 10, 0.9);
+            box-shadow: 0 0 20px rgba(255, 0, 0, 0.2);
+            border-radius: 5px;
+        }
+
+        #instructions h1 {
+            color: #ff3333;
+            margin-bottom: 20px;
+            letter-spacing: 2px;
+        }
+
+        #instructions p {
+            font-size: 16px;
+            line-height: 1.6;
+            color: #ccc;
+        }
+
+        #deathScreen {
+            position: fixed;
+            inset: 0;
+            background: black;
+            color: #ff3333;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            text-align: center;
+            opacity: 0;
+            visibility: hidden;
+            transition: opacity 2s ease, visibility 2s;
+            z-index: 20;
+        }
+
+        #deathScreen.show {
+            opacity: 1;
+            visibility: visible;
+        }
+
+        #deathScreen .content {
+            max-width: 600px;
+            padding: 20px;
+        }
+
+        #deathScreen h1 {
+            font-size: 45px;
+            margin-bottom: 30px;
+            letter-spacing: 5px;
+            text-shadow: 0 0 10px rgba(255,0,0,0.6);
+        }
+
+        #deathScreen p {
+            font-size: 20px;
+            line-height: 1.8;
+            color: #ddd;
+            margin-bottom: 40px;
+        }
+
+        #deathScreen strong {
+            color: #ff3333;
+            animation: blink 1.5s infinite;
+        }
+
+        @keyframes blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: rgba(255, 255, 255, 0.4);
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 5;
+        }
+    </style>
+    <!-- Three.js CDN -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+    <div id="blocker">
+        <div id="instructions">
+            <h1>MATH CORRIDOR</h1>
+            <p>CLICK TO ENTER THE FACILITY</p>
+            <p style="font-size: 12px; margin-top: 15px; color: #666;">WASD = Move | Mouse = Look | Space = Jump</p>
+        </div>
+    </div>
+
+    <div id="crosshair"></div>
+
+    <div id="deathScreen">
+        <div class="content">
+            <h1>MISSION FAILED</h1>
+            <p>
+                The engineer who built this facility never went to school.<br>
+                He got the maths wrong.<br><br>
+            </p>
+            <strong>Press R to restart</strong>
+        </div>
+    </div>
+
+    <script type="module">
+        // --- Game Variables & Setup ---
+        let scene, camera, renderer, clock;
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false, canJump = false;
+        
+        const velocity = new THREE.Vector3();
+        const direction = new THREE.Vector3();
+        const player = {
+            height: 1.6,
+            speed: 12.0,
+            jumpStrength: 8.0,
+            radius: 0.4,
+            falling: false
+        };
+
+        // PointerLock Controls State
+        let isLocked = false;
+        const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+        // Game Entities
+        let platforms = [];
+        let labels = [];
+        let collisionWalls = [];
+        let trapPlatform = null;
+        let signMesh;
+        
+        // Puzzle Logic
+        let standingPlatform = null;
+        let platformTimer = 0;
+        let trapTriggered = false;
+
+        const blocker = document.getElementById('blocker');
+        const deathScreen = document.getElementById('deathScreen');
+
+        init();
+        animate();
+
+        function init() {
+            clock = new THREE.Clock();
+
+            // Scene & Atmospheric Fog
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x020204);
+            scene.fog = new THREE.FogExp2(0x020204, 0.04);
+
+            // Camera
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.set(0, player.height, 12);
+
+            // Renderer
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.body.appendChild(renderer.domElement);
+
+            // Lighting
+            const ambientLight = new THREE.AmbientLight(0x0a0a16, 1.5);
+            scene.add(ambientLight);
+
+            // Overhead corridor red/orange atmospheric lights
+            const lightIntervals = [8, 0, -8];
+            lightIntervals.forEach(z => {
+                const pLight = new THREE.PointLight(0xff4411, 2.5, 12);
+                pLight.position.set(0, 3.3, z);
+                pLight.castShadow = true;
+                scene.add(pLight);
+
+                // Simple light fixture mesh
+                const fixGeo = new THREE.BoxGeometry(0.5, 0.1, 0.5);
+                const fixMat = new THREE.MeshBasicMaterial({ color: 0xff6622 });
+                const fixture = new THREE.Mesh(fixGeo, fixMat);
+                fixture.position.set(0, 3.45, z);
+                scene.add(fixture);
+            });
+
+            // --- Build Environment ---
+            const wallMat = new THREE.MeshStandardMaterial({ color: 0x111318, roughness: 0.7, metalness: 0.5 });
+            const floorMat = new THREE.MeshStandardMaterial({ color: 0x0a0b0d, roughness: 0.6, metalness: 0.4 });
+            const ceilingMat = new THREE.MeshStandardMaterial({ color: 0x0d0e12, roughness: 0.8 });
+
+            // Floor & Ceiling segments
+            // Main Room Floor
+            createWallMesh(24, 0.2, 40, 0, -0.1, 0, floorMat, true);
+            // Main Room Ceiling
+            createWallMesh(24, 0.2, 40, 0, 3.5, 0, ceilingMat, false);
+
+            // Left & Right Outer Walls
+            createWallMesh(0.2, 4, 40, -4, 1.8, 0, wallMat, true);
+            createWallMesh(0.2, 4, 40, 4, 1.8, 0, wallMat, true);
+
+            // Back wall (behind player spawn)
+            createWallMesh(8, 4, 0.2, 0, 1.8, 15, wallMat, true);
+
+            // Front wall (ahead behind platforms)
+            createWallMesh(8, 4, 0.2, 0, 1.8, -15, wallMat, true);
+
+            // Create pit layout by removing structural mesh and placing separate meshes
+            // Clear space in front for the platforms, which sit above a dark void abyss.
+            // Redefine floor layout: Segment 1 (Spawn Area) from Z=15 to Z=4
+            // Segment 2 (Far Area behind platforms) from Z=-10 to Z=-15
+            scene.children = scene.children.filter(child => child.geometry && child.geometry.type !== "BoxGeometry" || child.position.y > 0); 
+            
+            // Re-render structural floors with the pit gap
+            // Spawn Platform
+            createWallMesh(8, 0.2, 12, 0, -0.1, 9, floorMat, true);
+            // Far Wall landing platform
+            createWallMesh(8, 0.2, 6, 0, -0.1, -12, floorMat, true);
+
+            // Side ledges to prevent falling sideways out of bounds completely
+            createWallMesh(0.2, 4, 40, -4, 1.8, 0, wallMat, true);
+            createWallMesh(0.2, 4, 40, 4, 1.8, 0, wallMat, true);
+            createWallMesh(8, 4, 0.2, 0, 1.8, 15, wallMat, true);
+            createWallMesh(8, 4, 0.2, 0, 1.8, -15, wallMat, true);
+            createWallMesh(8, 4, 0.2, 0, 3.5, 0, ceilingMat, false);
+
+            // --- UI Canvas Text for Warning Sign & Numbers ---
+            // Main Warning Sign
+            signMesh = createTextSign("WARNING: Answer the question by standing on the correct platform.\n\nQuestion: What is 7 × 8?", 400, 200, 0xffbb00);
+            signMesh.position.set(0, 2.0, 3.5);
+            scene.add(signMesh);
+
+            // --- Floating Answer Platforms ---
+            const platformConfigs = [
+                { label: "54", x: -2, isCorrect: false },
+                { label: "56", x: 0, isCorrect: true },
+                { label: "58", x: 2, isCorrect: false }
+            ];
+
+            const platGeo = new THREE.BoxGeometry(1.5, 0.3, 2.5);
+            
+            platformConfigs.forEach(cfg => {
+                const platMat = new THREE.MeshStandardMaterial({ 
+                    color: 0x1f2430, 
+                    roughness: 0.2, 
+                    metalness: 0.8,
+                    emissive: 0x00ffff,
+                    emissiveIntensity: 0.15
+                });
+                const plat = new THREE.Mesh(platGeo, platMat);
+                plat.position.set(cfg.x, -0.05, -2);
+                plat.castShadow = true;
+                plat.receiveShadow = true;
+                plat.userData = { label: cfg.label, isCorrect: cfg.isCorrect, initialY: -0.05 };
+                
+                scene.add(plat);
+                platforms.push(plat);
+
+                if (cfg.isCorrect) {
+                    trapPlatform = plat;
+                }
+
+                // Add 3D text labels above platforms floating
+                const txtMesh = createTextSign(cfg.label, 128, 64, 0x00ffff, true);
+                txtMesh.position.set(cfg.x, 0.4, -2);
+                scene.add(txtMesh);
+                labels.push(txtMesh);
+            });
+
+            // --- Event Listeners ---
+            document.addEventListener('keydown', onKeyDown);
+            document.addEventListener('keyup', onKeyUp);
+            blocker.addEventListener('click', requestPointerLock);
+            document.addEventListener('pointerlockchange', onPointerLockChange);
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function createWallMesh(w, h, d, x, y, z, material, isCollidable) {
+            const geo = new THREE.BoxGeometry(w, h, d);
+            const mesh = new THREE.Mesh(geo, material);
+            mesh.position.set(x, y, z);
+            mesh.castShadow = true;
+            mesh.receiveShadow = true;
+            scene.add(mesh);
+            if (isCollidable) {
+                collisionWalls.push(mesh);
+            }
+            return mesh;
+        }
+
+        function createTextSign(text, width, height, textColor, transparentBg = false) {
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+
+            if (!transparentBg) {
+                ctx.fillStyle = '#0a0d14';
+                ctx.fillRect(0, 0, width, height);
+                ctx.strokeStyle = '#334466';
+                ctx.lineWidth = 6;
+                ctx.strokeRect(3, 3, width - 6, height - 6);
+            }
+
+            ctx.fillStyle = '#' + textColor.toString(16).padStart(6, '0');
+            ctx.font = transparentBg ? 'bold 44px Courier New' : '16px Courier New';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+
+            if (transparentBg) {
+                ctx.fillText(text, width / 2, height / 2);
+            } else {
+                const lines = text.split('\n');
+                let startY = height / 2 - (lines.length * 10);
+                lines.forEach((line, index) => {
+                    ctx.fillText(line, width / 2, startY + (index * 24));
+                });
+            }
+
+            const texture = new THREE.CanvasTexture(canvas);
+            const mat = new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide });
+            const planeGeo = new THREE.PlaneGeometry(width / 100, height / 100);
+            return new THREE.Mesh(planeGeo, mat);
+        }
+
+        // --- Pointer Lock Controls Implementation ---
+        function requestPointerLock() {
+            if (!trapTriggered) {
+                blocker.requestPointerLock();
+            }
+        }
+
+        function onPointerLockChange() {
+            if (document.pointerLockElement === blocker) {
+                isLocked = true;
+                blocker.style.opacity = '0';
+                setTimeout(() => { blocker.style.visibility = 'hidden'; }, 500);
+                document.addEventListener('mousemove', onMouseMove);
+            } else {
+                isLocked = false;
+                if (!trapTriggered) {
+                    blocker.style.visibility = 'visible';
+                    blocker.style.opacity = '1';
+                }
+                document.removeEventListener('mousemove', onMouseMove);
+            }
+        }
+
+        function onMouseMove(event) {
+            if (!isLocked || trapTriggered) return;
+
+            const movementX = event.movementX || 0;
+            const movementY = event.movementY || 0;
+
+            euler.setFromQuaternion(camera.quaternion);
+
+            euler.y -= movementX * 0.0022;
+            euler.x -= movementY * 0.0022;
+
+            // Clamp vertical look pitch
+            euler.x = Math.max(-Math.PI / 2.2, Math.min(Math.PI / 2.2, euler.x));
+
+            camera.quaternion.setFromEuler(euler);
+        }
+
+        function onKeyDown(event) {
+            switch (event.code) {
+                case 'KeyW': case 'ArrowUp': moveForward = true; break;
+                case 'KeyA': case 'ArrowLeft': moveLeft = true; break;
+                case 'KeyS': case 'ArrowDown': moveBackward = true; break;
+                case 'KeyD': case 'ArrowRight': moveRight = true; break;
+                case 'Space': if (canJump && !player.falling) { velocity.y += player.jumpStrength; canJump = false; } break;
+                case 'KeyR': if (trapTriggered) restartGame(); break;
+            }
+        }
+
+        function onKeyUp(event) {
+            switch (event.code) {
+                case 'KeyW': case 'ArrowUp': moveForward = false; break;
+                case 'KeyA': case 'ArrowLeft': moveLeft = false; break;
+                case 'KeyS': case 'ArrowDown': moveBackward = false; break;
+                case 'KeyD': case 'ArrowRight': moveRight = false; break;
+            }
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        // --- Core Physics & Logic Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const delta = Math.min(clock.getDelta(), 0.1); // Cap delta to prevent clipping glitches
+
+            if (isLocked && !trapTriggered) {
+                // Gravity
+                velocity.y -= 22.0 * delta; 
+
+                direction.z = Number(moveForward) - Number(moveBackward);
+                direction.x = Number(moveRight) - Number(moveLeft);
+                direction.normalize();
+
+                // Forward/Backward movement relative to camera orientation project on XZ
+                const camFacing = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+                camFacing.y = 0;
+                camFacing.normalize();
+                
+                const camRight = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+                camRight.y = 0;
+                camRight.normalize();
+
+                const moveVec = new THREE.Vector3();
+                moveVec.addScaledVector(camFacing, direction.z);
+                moveVec.addScaledVector(camRight, direction.x);
+                moveVec.normalize();
+
+                velocity.x = moveVec.x * player.speed;
+                velocity.z = moveVec.z * player.speed;
+
+                // Move Player
+                camera.position.x += velocity.x * delta;
+                camera.position.z += velocity.z * delta;
+                camera.position.y += velocity.y * delta;
+
+                // Simple World Wall Boundaries Collision
+                if (camera.position.x > 3.5) camera.position.x = 3.5;
+                if (camera.position.x < -3.5) camera.position.x = -3.5;
+                if (camera.position.z > 14.5) camera.position.z = 14.5;
+                if (camera.position.z < -14.5) camera.position.z = -14.5;
+
+                // Platform Floor & Pit Physics Core Collision
+                let onObject = false;
+                
+                // 1. Check Spawn Solid Area Floor
+                if (camera.position.z >= 3.0 && camera.position.y <= player.height) {
+                    camera.position.y = player.height;
+                    velocity.y = 0;
+                    onObject = true;
+                }
+                // 2. Check Far Solid Area Floor
+                else if (camera.position.z <= -9.0 && camera.position.y <= player.height) {
+                    camera.position.y = player.height;
+                    velocity.y = 0;
+                    onObject = true;
+                }
+                // 3. Check Platforms standing bounding boxes
+                else {
+                    platforms.forEach(plat => {
+                        const dx = camera.position.x - plat.position.x;
+                        const dz = camera.position.z - plat.position.z;
+                        
+                        // Check if alignment is within platform limits
+                        if (Math.abs(dx) < 0.85 && Math.abs(dz) < 1.35) {
+                            // Check vertical height match
+                            const platTop = plat.position.y + 0.15 + player.height;
+                            if (camera.position.y <= platTop && camera.position.y >= platTop - 0.5) {
+                                camera.position.y = platTop;
+                                velocity.y = 0;
+                                onObject = true;
+                                standingPlatform = plat;
+                            }
+                        }
+                    });
+                }
+
+                if (onObject) {
+                    canJump = true;
+                } else {
+                    standingPlatform = null;
+                }
+
+                // Handle Stand-on platform logic trigger timer
+                if (standingPlatform) {
+                    platformTimer += delta;
+                    // Visual feedback: give glowing pulsing effect
+                    standingPlatform.material.emissiveIntensity = 0.4 + Math.sin(Date.now() * 0.01) * 0.2;
+
+                    if (platformTimer >= 1.0) {
+                        triggerPlatform(standingPlatform);
+                    }
+                } else {
+                    platformTimer = 0;
+                    platforms.forEach(p => p.material.emissiveIntensity = 0.15);
+                }
+            }
+
+            // --- Fall Sequence Logic ---
+            if (trapTriggered) {
+                // Apply accelerated plummet animation downward into endless dark abyss
+                velocity.y -= 35.0 * delta;
+                camera.position.y += velocity.y * delta;
+                
+                // Drop correct platform down faster simultaneously
+                if (trapPlatform) {
+                    trapPlatform.position.y += (velocity.y * 1.1) * delta;
+                }
+
+                // Fade screen to pure pitch black based on deep fall threshold
+                if (camera.position.y < -12) {
+                    document.exitPointerLock();
+                    deathScreen.classList.add('show');
+                }
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        function triggerPlatform(plat) {
+            if (plat.userData.isCorrect) {
+                // Trigger Twist trap mechanic
+                trapTriggered = true;
+                moveForward = moveBackward = moveLeft = moveRight = false;
+            } else {
+                // Wrong platform does nothing dramatic as per original instructions ("Nothing happens... yet.")
+                // Flash red briefly to signify it didn't activate anything
+                plat.material.emissive.setHex(0xff0033);
+                setTimeout(() => {
+                    if (!trapTriggered) plat.material.emissive.setHex(0x00ffff);
+                }, 500);
+            }
+        }
+
+        function restartGame() {
+            // Reset state parameters completely
+            trapTriggered = false;
+            standingPlatform = null;
+            platformTimer = 0;
+            velocity.set(0, 0, 0);
+            
+            camera.position.set(0, player.height, 12);
+            euler.set(0, 0, 0, 'YXZ');
+            camera.quaternion.setFromEuler(euler);
+
+            if (trapPlatform) {
+                trapPlatform.position.y = trapPlatform.userData.initialY;
+                trapPlatform.material.emissive.setHex(0x00ffff);
+            }
+
+            deathScreen.classList.remove('show');
+            blocker.style.visibility = 'visible';
+            blocker.style.opacity = '1';
+        }
+    </script>
+</body>
+</html>
