@@ -1,6 +1,6 @@
 # The-Figure
 
-A lightweight web project built entirely with HTML. **Still in Production**
+The project is currently in its earliest stages of development, with the repository noting that it is still actively in production. Because it is in its infancy, specific gameplay mechanics and features have not yet been published or detailed. Architecturally, the project is being built entirely using standard, lightweight HTML, which establishes a clean and fundamental baseline for all future development updates.
 
 ## Live Demo
 
